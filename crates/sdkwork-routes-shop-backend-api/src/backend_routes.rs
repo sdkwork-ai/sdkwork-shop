@@ -198,7 +198,15 @@ async fn list_shops(
     };
     let page = params.page.unwrap_or(1).max(1);
     let page_size = params.page_size.unwrap_or(20).clamp(1, 200);
-    match list_shops_db(&state.db, &subject.tenant_id, page, page_size).await {
+    match list_shops_db(
+        &state.db,
+        &subject.tenant_id,
+        subject.organization_id.as_deref().unwrap_or("0"),
+        page,
+        page_size,
+    )
+    .await
+    {
         Ok((items, total)) => success_paged_list(items, page, page_size, total),
         Err(error) => shop_system_response("shop list is unavailable", error),
     }
@@ -235,7 +243,14 @@ async fn retrieve_shop(
         Ok(v) => v,
         Err(m) => return unauthorized_response(m),
     };
-    match retrieve_shop_db(&state.db, &subject.tenant_id, &shop_id).await {
+    match retrieve_shop_db(
+        &state.db,
+        &subject.tenant_id,
+        subject.organization_id.as_deref().unwrap_or("0"),
+        &shop_id,
+    )
+    .await
+    {
         Ok(Some(item)) => success_resource(item),
         Ok(None) => not_found_response("shop was not found"),
         Err(error) => shop_system_response("shop detail is unavailable", error),
@@ -252,7 +267,15 @@ async fn update_shop(
         Ok(v) => v,
         Err(m) => return unauthorized_response(m),
     };
-    match update_shop_db(&state.db, &subject.tenant_id, &shop_id, payload).await {
+    match update_shop_db(
+        &state.db,
+        &subject.tenant_id,
+        subject.organization_id.as_deref().unwrap_or("0"),
+        &shop_id,
+        payload,
+    )
+    .await
+    {
         Ok(item) => success_resource(item),
         Err(error) => shop_system_response("shop update is unavailable", error),
     }
@@ -562,7 +585,15 @@ async fn list_shop_table_response(
         Ok(v) => v,
         Err(m) => return unauthorized_response(m),
     };
-    match list_shop_table_rows_db(&state.db, table, &subject.tenant_id, &shop_id).await {
+    match list_shop_table_rows_db(
+        &state.db,
+        table,
+        &subject.tenant_id,
+        subject.organization_id.as_deref().unwrap_or("0"),
+        &shop_id,
+    )
+    .await
+    {
         Ok(items) => success_list(items),
         Err(error) => shop_system_response("shop resource list is unavailable", error),
     }
@@ -632,6 +663,7 @@ async fn transition_shop_status(
 async fn list_shops_db(
     db: &BackendShopDb,
     tenant_id: &str,
+    organization_id: &str,
     page: u32,
     page_size: u32,
 ) -> Result<(Vec<ShopSummary>, u64), CommerceServiceError> {
@@ -639,13 +671,18 @@ async fn list_shops_db(
     let limit = page_size as i64;
     match db {
         BackendShopDb::Postgres(pool) => {
-            let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM commerce_shop WHERE tenant_id = CAST($1 AS TEXT) AND deleted_at IS NULL")
+            // Organization scope: a tenant-scope operator (`0`) manages
+            // the whole tenant; an enterprise operator sees only its own
+            // organization's shops.
+            let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM commerce_shop WHERE tenant_id = CAST($1 AS TEXT) AND deleted_at IS NULL AND (CAST($2 AS TEXT) = '0' OR organization_id = CAST($2 AS TEXT))")
                 .bind(tenant_id)
+                .bind(organization_id)
                 .fetch_one(pool)
                 .await
                 .map_err(storage_error)?;
-            let rows = sqlx::query("SELECT id, tenant_id, organization_id, shop_no, shop_name, shop_type, business_model, storefront_status, operation_status, review_status, default_currency_code, default_locale, timezone, version, created_at, updated_at FROM commerce_shop WHERE tenant_id = CAST($1 AS TEXT) AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3")
+            let rows = sqlx::query("SELECT id, tenant_id, organization_id, shop_no, shop_name, shop_type, business_model, storefront_status, operation_status, review_status, default_currency_code, default_locale, timezone, version, created_at, updated_at FROM commerce_shop WHERE tenant_id = CAST($1 AS TEXT) AND deleted_at IS NULL AND (CAST($2 AS TEXT) = '0' OR organization_id = CAST($2 AS TEXT)) ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4")
                 .bind(tenant_id)
+                .bind(organization_id)
                 .bind(limit)
                 .bind(offset)
                 .fetch_all(pool)
@@ -663,11 +700,9 @@ async fn create_shop_db(
     payload: serde_json::Value,
 ) -> Result<serde_json::Value, CommerceServiceError> {
     let now = current_timestamp_string();
-    let org = payload
-        .get("organizationId")
-        .and_then(|v| v.as_str())
-        .or(organization_id)
-        .unwrap_or("0");
+    // Organization scope comes from the authenticated subject only; a
+    // client-supplied `organizationId` in the body never widens it.
+    let org = organization_id.unwrap_or("0");
     let shop_no = payload
         .get("shopNo")
         .and_then(|v| v.as_str())
@@ -715,7 +750,7 @@ async fn create_shop_db(
         }
     }
     sync_shop_readiness_db(db, tenant_id, org, &id, operation_status, review_status).await?;
-    retrieve_shop_db(db, tenant_id, &id)
+    retrieve_shop_db(db, tenant_id, org, &id)
         .await?
         .ok_or_else(|| CommerceServiceError::storage("created shop missing"))
 }
@@ -723,12 +758,13 @@ async fn create_shop_db(
 async fn retrieve_shop_db(
     db: &BackendShopDb,
     tenant_id: &str,
+    organization_id: &str,
     shop_id: &str,
 ) -> Result<Option<serde_json::Value>, CommerceServiceError> {
     match db {
         BackendShopDb::Postgres(pool) => {
-            let row = sqlx::query("SELECT * FROM commerce_shop WHERE tenant_id = CAST($1 AS TEXT) AND id = CAST($2 AS TEXT) AND deleted_at IS NULL LIMIT 1")
-                .bind(tenant_id).bind(shop_id).fetch_optional(pool).await.map_err(storage_error)?;
+            let row = sqlx::query("SELECT * FROM commerce_shop WHERE tenant_id = CAST($1 AS TEXT) AND id = CAST($2 AS TEXT) AND deleted_at IS NULL AND (CAST($3 AS TEXT) = '0' OR organization_id = CAST($3 AS TEXT)) LIMIT 1")
+                .bind(tenant_id).bind(shop_id).bind(organization_id).fetch_optional(pool).await.map_err(storage_error)?;
             Ok(row.map(|v| map_row_json_pg(&v)))
         }
     }
@@ -737,10 +773,11 @@ async fn retrieve_shop_db(
 async fn update_shop_db(
     db: &BackendShopDb,
     tenant_id: &str,
+    organization_id: &str,
     shop_id: &str,
     payload: serde_json::Value,
 ) -> Result<serde_json::Value, CommerceServiceError> {
-    let existing = retrieve_shop_db(db, tenant_id, shop_id)
+    let existing = retrieve_shop_db(db, tenant_id, organization_id, shop_id)
         .await?
         .ok_or_else(|| CommerceServiceError::not_found("shop was not found"))?;
     let now = current_timestamp_string();
@@ -766,12 +803,12 @@ async fn update_shop_db(
         .unwrap_or("pending");
     match db {
         BackendShopDb::Postgres(pool) => {
-            sqlx::query("UPDATE commerce_shop SET shop_name = $1, storefront_status = $2, operation_status = $3, review_status = $4, updated_at = $5 WHERE tenant_id = CAST($6 AS TEXT) AND id = CAST($7 AS TEXT)")
-                .bind(shop_name).bind(storefront_status).bind(operation_status).bind(review_status).bind(&now).bind(tenant_id).bind(shop_id)
+            sqlx::query("UPDATE commerce_shop SET shop_name = $1, storefront_status = $2, operation_status = $3, review_status = $4, updated_at = $5 WHERE tenant_id = CAST($6 AS TEXT) AND id = CAST($7 AS TEXT) AND (CAST($8 AS TEXT) = '0' OR organization_id = CAST($8 AS TEXT))")
+                .bind(shop_name).bind(storefront_status).bind(operation_status).bind(review_status).bind(&now).bind(tenant_id).bind(shop_id).bind(organization_id)
                 .execute(pool).await.map_err(storage_error)?;
         }
     }
-    retrieve_shop_db(db, tenant_id, shop_id)
+    retrieve_shop_db(db, tenant_id, organization_id, shop_id)
         .await?
         .ok_or_else(|| CommerceServiceError::not_found("shop was not found"))
 }
@@ -790,7 +827,12 @@ async fn transition_shop_db(
     db: &BackendShopDb,
     transition: &ShopStatusTransition<'_>,
 ) -> Result<serde_json::Value, CommerceServiceError> {
-    let existing = retrieve_shop_db(db, transition.tenant_id, transition.shop_id)
+    let existing = retrieve_shop_db(
+        db,
+        transition.tenant_id,
+        transition.organization_id,
+        transition.shop_id,
+    )
         .await?
         .ok_or_else(|| CommerceServiceError::not_found("shop was not found"))?;
     let from_status = existing
@@ -800,6 +842,7 @@ async fn transition_shop_db(
     let updated = update_shop_db(
         db,
         transition.tenant_id,
+        transition.organization_id,
         transition.shop_id,
         serde_json::json!({
             "storefrontStatus": transition.operation_status,
@@ -928,14 +971,16 @@ async fn list_shop_table_rows_db(
     db: &BackendShopDb,
     table: &str,
     tenant_id: &str,
+    organization_id: &str,
     shop_id: &str,
 ) -> Result<Vec<serde_json::Value>, CommerceServiceError> {
     match db {
         BackendShopDb::Postgres(pool) => {
-            let sql = format!("SELECT * FROM {table} WHERE tenant_id = CAST($1 AS TEXT) AND shop_id = CAST($2 AS TEXT) ORDER BY created_at DESC, id DESC");
+            let sql = format!("SELECT * FROM {table} WHERE tenant_id = CAST($1 AS TEXT) AND shop_id = CAST($2 AS TEXT) AND (CAST($3 AS TEXT) = '0' OR organization_id = CAST($3 AS TEXT)) ORDER BY created_at DESC, id DESC");
             let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(tenant_id)
                 .bind(shop_id)
+                .bind(organization_id)
                 .fetch_all(pool)
                 .await
                 .map_err(storage_error)?;

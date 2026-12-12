@@ -12,6 +12,60 @@ impl ShopWriteDb {
     }
 }
 
+/// Scope guard for every shop sub-resource write: the parent shop must
+/// be visible to the caller's organization (tenant-scope `0` operators
+/// manage the whole tenant; enterprise operators only their own shops),
+/// and a client-supplied explicit row id must not hijack a row owned by
+/// another tenant/organization via the `ON CONFLICT(id)` path.
+async fn ensure_shop_subresource_scope(
+    db: &ShopWriteDb,
+    table: &str,
+    tenant_id: &str,
+    organization_id: &str,
+    shop_id: &str,
+    explicit_id: Option<&str>,
+) -> Result<(), CommerceServiceError> {
+    let ShopWriteDb::Postgres(pool) = db;
+    let parent_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM commerce_shop WHERE tenant_id = CAST($1 AS TEXT) AND id = CAST($2 AS TEXT) AND deleted_at IS NULL AND (CAST($3 AS TEXT) = '0' OR organization_id = CAST($3 AS TEXT))",
+    )
+    .bind(tenant_id)
+    .bind(shop_id)
+    .bind(organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| CommerceServiceError::storage(error.to_string()))?;
+    if parent_count == 0 {
+        return Err(CommerceServiceError::not_found("shop was not found"));
+    }
+    if let Some(explicit_id) = explicit_id {
+        let sql = format!(
+            "SELECT tenant_id, organization_id FROM {table} WHERE id = CAST($1 AS TEXT)"
+        );
+        if let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(explicit_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| CommerceServiceError::storage(error.to_string()))?
+        {
+            let row_tenant: String = row
+                .try_get("tenant_id")
+                .map_err(|error| CommerceServiceError::storage(error.to_string()))?;
+            let row_org: String = row
+                .try_get("organization_id")
+                .map_err(|error| CommerceServiceError::storage(error.to_string()))?;
+            if row_tenant != tenant_id
+                || (organization_id != "0" && row_org != organization_id)
+            {
+                return Err(CommerceServiceError::not_found(
+                    "shop sub-resource was not found",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn upsert_shop_table_row(
     db: &ShopWriteDb,
     table: &str,
@@ -30,6 +84,15 @@ pub async fn upsert_shop_table_row(
             .filter(|value| !value.is_empty())
             .unwrap_or("0"),
     );
+    ensure_shop_subresource_scope(
+        db,
+        table,
+        tenant_id,
+        organization_id.unwrap_or("0"),
+        shop_id,
+        explicit_id.as_deref(),
+    )
+    .await?;
     if table == "commerce_shop_category_binding" {
         return upsert_category_binding_db(
             db,
