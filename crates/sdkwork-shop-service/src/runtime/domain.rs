@@ -1,12 +1,15 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
+/// Subject and entity ids are snowflake numeric strings (or the tenant
+/// sentinel `0` for organization), matching the commerce_shop TEXT
+/// columns they are read from — never UUID-typed values that cannot
+/// represent real IAM subject ids.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ShopProfile {
-    pub id: Uuid,
-    pub tenant_id: Uuid,
-    pub organization_id: Uuid,
+    pub id: String,
+    pub tenant_id: String,
+    pub organization_id: String,
     pub name: String,
     pub slug: String,
     pub status: String,
@@ -16,16 +19,16 @@ pub struct ShopProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ShopSummary {
-    pub id: Uuid,
+    pub id: String,
     pub name: String,
     pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CreateShopCommand {
-    pub tenant_id: Uuid,
-    pub organization_id: Uuid,
-    pub user_id: Uuid,
+    pub tenant_id: String,
+    pub organization_id: String,
+    pub user_id: String,
     pub name: String,
     pub slug: String,
 }

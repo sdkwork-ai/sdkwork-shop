@@ -1,9 +1,28 @@
 use async_trait::async_trait;
 use chrono::Utc;
+use sdkwork_database_id::SnowflakeIdGenerator;
 use sdkwork_database_sqlx::DatabasePool;
 use sdkwork_shop_service::{CreateShopCommand, ShopProfile, ShopRepository, ShopSummary};
 use sqlx::{PgPool, Row};
-use uuid::Uuid;
+use std::sync::OnceLock;
+
+fn next_snowflake_id() -> String {
+    static GENERATOR: OnceLock<SnowflakeIdGenerator> = OnceLock::new();
+    let generator = GENERATOR.get_or_init(|| {
+        let node_id: u16 = std::env::var("SDKWORK_SHOP_SNOWFLAKE_NODE_ID")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(7);
+        SnowflakeIdGenerator::new(node_id).expect("shop snowflake node id must be valid")
+    });
+    loop {
+        match generator.generate() {
+            Ok(id) if id > 0 => return id.to_string(),
+            Ok(_) => continue,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
+}
 
 /// PostgreSQL adapter for the runtime shop port.
 ///
@@ -30,8 +49,8 @@ impl SqlxShopRepository {
 impl ShopRepository for SqlxShopRepository {
     async fn find_by_tenant_and_org(
         &self,
-        tenant_id: Uuid,
-        organization_id: Uuid,
+        tenant_id: &str,
+        organization_id: &str,
     ) -> Result<Option<ShopProfile>, String> {
         let row = sqlx::query(
             r#"
@@ -44,8 +63,8 @@ impl ShopRepository for SqlxShopRepository {
             LIMIT 1
             "#,
         )
-        .bind(tenant_id.to_string())
-        .bind(organization_id.to_string())
+        .bind(tenant_id)
+        .bind(organization_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| format!("query shop profile failed: {error}"))?;
@@ -54,7 +73,7 @@ impl ShopRepository for SqlxShopRepository {
     }
 
     async fn create_shop(&self, command: CreateShopCommand) -> Result<ShopProfile, String> {
-        let id = Uuid::new_v4();
+        let id = next_snowflake_id();
         let now = Utc::now();
         let status = "draft".to_owned();
         let timestamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -71,9 +90,9 @@ impl ShopRepository for SqlxShopRepository {
                  'organization', 0, $7, $8)
             "#,
         )
-        .bind(id.to_string())
-        .bind(command.tenant_id.to_string())
-        .bind(command.organization_id.to_string())
+        .bind(&id)
+        .bind(&command.tenant_id)
+        .bind(&command.organization_id)
         .bind(&command.slug)
         .bind(&command.name)
         .bind(&status)
@@ -95,7 +114,7 @@ impl ShopRepository for SqlxShopRepository {
         })
     }
 
-    async fn list_for_admin(&self, tenant_id: Uuid) -> Result<Vec<ShopSummary>, String> {
+    async fn list_for_admin(&self, tenant_id: &str) -> Result<Vec<ShopSummary>, String> {
         let rows = sqlx::query(
             r#"
             SELECT id, shop_name, storefront_status
@@ -104,7 +123,7 @@ impl ShopRepository for SqlxShopRepository {
             ORDER BY created_at DESC, id DESC
             "#,
         )
-        .bind(tenant_id.to_string())
+        .bind(tenant_id)
         .fetch_all(&self.pool)
         .await
         .map_err(|error| format!("list shops failed: {error}"))?;
@@ -112,7 +131,7 @@ impl ShopRepository for SqlxShopRepository {
         rows.into_iter()
             .map(|row| {
                 Ok(ShopSummary {
-                    id: parse_uuid_cell(&row, "id")?,
+                    id: string_cell(&row, "id"),
                     name: string_cell(&row, "shop_name"),
                     status: string_cell(&row, "storefront_status"),
                 })
@@ -123,20 +142,15 @@ impl ShopRepository for SqlxShopRepository {
 
 fn map_shop_profile(row: sqlx::postgres::PgRow) -> Result<ShopProfile, String> {
     Ok(ShopProfile {
-        id: parse_uuid_cell(&row, "id")?,
-        tenant_id: parse_uuid_cell(&row, "tenant_id")?,
-        organization_id: parse_uuid_cell(&row, "organization_id")?,
+        id: string_cell(&row, "id"),
+        tenant_id: string_cell(&row, "tenant_id"),
+        organization_id: string_cell(&row, "organization_id"),
         name: string_cell(&row, "shop_name"),
         slug: string_cell(&row, "shop_no"),
         status: string_cell(&row, "storefront_status"),
         created_at: parse_timestamp_cell(&row, "created_at")?,
         updated_at: parse_timestamp_cell(&row, "updated_at")?,
     })
-}
-
-fn parse_uuid_cell(row: &sqlx::postgres::PgRow, column: &str) -> Result<Uuid, String> {
-    Uuid::parse_str(&string_cell(row, column))
-        .map_err(|error| format!("commerce_shop.{column} is not a UUID: {error}"))
 }
 
 fn parse_timestamp_cell(

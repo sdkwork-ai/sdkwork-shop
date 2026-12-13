@@ -1,5 +1,3 @@
-use uuid::Uuid;
-
 use super::domain::{CreateShopCommand, ShopProfile, ShopSummary};
 use super::ports::ShopRepository;
 
@@ -14,8 +12,8 @@ impl<R: ShopRepository> ShopService<R> {
 
     pub async fn retrieve_my_shop(
         &self,
-        tenant_id: Uuid,
-        organization_id: Uuid,
+        tenant_id: &str,
+        organization_id: &str,
     ) -> Result<Option<ShopProfile>, String> {
         self.repository
             .find_by_tenant_and_org(tenant_id, organization_id)
@@ -29,7 +27,7 @@ impl<R: ShopRepository> ShopService<R> {
         self.repository.create_shop(command).await
     }
 
-    pub async fn list_shops_for_admin(&self, tenant_id: Uuid) -> Result<Vec<ShopSummary>, String> {
+    pub async fn list_shops_for_admin(&self, tenant_id: &str) -> Result<Vec<ShopSummary>, String> {
         self.repository.list_for_admin(tenant_id).await
     }
 }
@@ -60,8 +58,8 @@ mod tests {
     impl ShopRepository for MemoryShopRepository {
         async fn find_by_tenant_and_org(
             &self,
-            tenant_id: Uuid,
-            organization_id: Uuid,
+            tenant_id: &str,
+            organization_id: &str,
         ) -> Result<Option<ShopProfile>, String> {
             Ok(self
                 .shops
@@ -75,7 +73,7 @@ mod tests {
         async fn create_shop(&self, command: CreateShopCommand) -> Result<ShopProfile, String> {
             let now = Utc::now();
             let profile = ShopProfile {
-                id: Uuid::new_v4(),
+                id: uuid::Uuid::new_v4().to_string(),
                 tenant_id: command.tenant_id,
                 organization_id: command.organization_id,
                 name: command.name,
@@ -91,7 +89,7 @@ mod tests {
             Ok(profile)
         }
 
-        async fn list_for_admin(&self, tenant_id: Uuid) -> Result<Vec<ShopSummary>, String> {
+        async fn list_for_admin(&self, tenant_id: &str) -> Result<Vec<ShopSummary>, String> {
             Ok(self
                 .shops
                 .lock()
@@ -99,7 +97,7 @@ mod tests {
                 .iter()
                 .filter(|shop| shop.tenant_id == tenant_id)
                 .map(|shop| ShopSummary {
-                    id: shop.id,
+                    id: shop.id.clone(),
                     name: shop.name.clone(),
                     status: shop.status.clone(),
                 })
@@ -112,9 +110,9 @@ mod tests {
         let service = ShopService::new(MemoryShopRepository::new());
         let result = service
             .create_shop(CreateShopCommand {
-                tenant_id: Uuid::new_v4(),
-                organization_id: Uuid::new_v4(),
-                user_id: Uuid::new_v4(),
+                tenant_id: "100001".to_owned(),
+                organization_id: "200001".to_owned(),
+                user_id: "42".to_owned(),
                 name: "   ".to_owned(),
                 slug: "demo".to_owned(),
             })
