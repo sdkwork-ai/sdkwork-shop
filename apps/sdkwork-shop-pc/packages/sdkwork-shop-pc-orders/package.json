@@ -13,7 +13,6 @@
     "framer-motion": "catalog:",
     "i18next": "catalog:",
     "lucide-react": "catalog:",
-    "react": "catalog:",
     "react-i18next": "catalog:"
   },
   "exports": {
@@ -22,5 +21,8 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     }
+  },
+  "peerDependencies": {
+    "react": "catalog:"
   }
 }

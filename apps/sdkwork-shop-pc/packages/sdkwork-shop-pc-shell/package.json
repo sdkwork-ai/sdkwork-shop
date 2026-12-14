@@ -11,7 +11,9 @@
     }
   },
   "dependencies": {
-    "@sdkwork/shop-pc-core": "workspace:*",
+    "@sdkwork/shop-pc-core": "workspace:*"
+  },
+  "peerDependencies": {
     "react": "catalog:"
   }
 }

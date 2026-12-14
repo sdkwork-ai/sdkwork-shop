@@ -13,7 +13,6 @@
     "i18next": "catalog:",
     "lucide-react": "catalog:",
     "motion": "catalog:",
-    "react": "catalog:",
     "react-i18next": "catalog:",
     "react-qr-code": "catalog:"
   },
@@ -23,5 +22,8 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     }
+  },
+  "peerDependencies": {
+    "react": "catalog:"
   }
 }
