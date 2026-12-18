@@ -31,6 +31,8 @@ packages:
   - "../sdkwork-sdk-commons/sdkwork-sdk-common-typescript"
   - "../sdkwork-utils/packages/sdkwork-utils-typescript"
   - "../sdkwork-order/apps/sdkwork-order-common/packages/sdkwork-order-mobile-react-orders"
+  - "../sdkwork-order/sdks/sdkwork-order-backend-sdk/sdkwork-order-backend-sdk-typescript"
+  - "../sdkwork-order/apps/sdkwork-order-common/packages/sdkwork-order-service"
   - "../sdkwork-app-topology"
   - "../sdkwork-catalog/sdks/sdkwork-catalog-app-sdk/sdkwork-catalog-app-sdk-typescript"
   - "../sdkwork-order/sdks/sdkwork-order-app-sdk/sdkwork-order-app-sdk-typescript"
@@ -38,15 +40,9 @@ packages:
   - "../sdkwork-ui/sdkwork-ui-mobile-react"
 
 overrides:
-  react: "catalog:"
-  react-dom: "catalog:"
-  "@types/react": "catalog:"
-  "@types/react-dom": "catalog:"
-  # The shared ui packages pin lucide-react 1.7.0 while this workspace's catalog
-  # carries the platform version; pinning the override here resolves every
-  # lucide import to one instance, which is what makes the icon component types
-  # assignable across the console and the shared ui panels.
-  "lucide-react": "catalog:"
+  "@sdkwork/sdk-common": workspace:*
+  react: 19.3.1
+  react-dom: 19.3.1
 
 catalog:
   "@tailwindcss/vite": ^4.3.3
